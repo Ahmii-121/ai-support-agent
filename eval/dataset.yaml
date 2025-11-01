@@ -1,0 +1,93 @@
+# Evaluation set: realistic support questions with the behaviour we expect.
+# Grading checks (all optional per item):
+#   used_tools          — tools that must have been called
+#   handoff             — whether a human handoff is expected
+#   answer_contains_any — the answer must contain at least one of these (ci)
+#   min_confidence      — confidence must be >= this value
+#
+# Factual (tool) cases are deterministic. RAG cases depend on the embedding
+# provider; run with EMBEDDING_PROVIDER=local (or a real provider) for a
+# meaningful score.
+
+- id: order_status
+  question: "What's the status of order 1001?"
+  expect:
+    used_tools: [lookup_order]
+    handoff: false
+    answer_contains_any: ["shipped"]
+    min_confidence: 0.9
+
+- id: order_tracking
+  question: "Can you give me the tracking number for order 1001?"
+  expect:
+    used_tools: [lookup_order]
+    handoff: false
+    answer_contains_any: ["TRK1Z001"]
+
+- id: order_processing
+  question: "Has order 1002 shipped yet?"
+  expect:
+    used_tools: [lookup_order]
+    handoff: false
+    answer_contains_any: ["processing"]
+
+- id: unknown_order
+  question: "Where is my order 9999?"
+  expect:
+    used_tools: [lookup_order]
+    handoff: true
+
+- id: account_plan
+  question: "What plan is alice@example.com on?"
+  expect:
+    used_tools: [lookup_account]
+    handoff: false
+    answer_contains_any: ["pro"]
+
+- id: account_business
+  question: "Is carol@example.com on a paid plan?"
+  expect:
+    used_tools: [lookup_account]
+    handoff: false
+    answer_contains_any: ["business"]
+
+- id: unknown_account
+  question: "What plan is nobody@example.com on?"
+  expect:
+    used_tools: [lookup_account]
+    handoff: true
+
+- id: returns_window
+  question: "How many days do I have to return something?"
+  expect:
+    used_tools: [search_docs]
+    handoff: false
+    answer_contains_any: ["30 days", "30"]
+
+- id: refund_timing
+  question: "How long do refunds take to show up?"
+  expect:
+    used_tools: [search_docs]
+    handoff: false
+    answer_contains_any: ["5", "business days"]
+
+- id: shipping_cost
+  question: "Is shipping free?"
+  expect:
+    used_tools: [search_docs]
+    handoff: false
+    answer_contains_any: ["free", "$50", "standard"]
+
+- id: warranty
+  question: "How long is the warranty on hardware?"
+  expect:
+    used_tools: [search_docs]
+    handoff: false
+    answer_contains_any: ["1-year", "year"]
+
+- id: password_reset
+  question: "I forgot my password, how do I reset it?"
+  expect:
+    used_tools: [search_docs]
+    handoff: false
+    answer_contains_any: ["forgot password", "reset", "one hour"]

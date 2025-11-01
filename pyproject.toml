@@ -1,0 +1,71 @@
+[project]
+name = "ai-support-agent"
+version = "0.1.0"
+description = "Production-grade multi-channel AI customer support agent (LangGraph + RAG + tool calling, provider-agnostic)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Ahmed" }]
+
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn[standard]>=0.30,<1.0",
+    "pydantic>=2.7,<3.0",
+    "pydantic-settings>=2.3,<3.0",
+    "sqlalchemy[asyncio]>=2.0.30,<3.0",
+    "asyncpg>=0.29,<1.0",
+    "pgvector>=0.3,<0.4",
+    "alembic>=1.13,<2.0",
+    "redis>=5.0,<6.0",
+    "langgraph>=0.2.40,<0.3",
+    "langchain-core>=0.3,<0.4",
+    "langchain-anthropic>=0.2,<0.4",
+    "langchain-openai>=0.2,<0.4",
+    "fastembed>=0.3,<0.5",
+    "structlog>=24.1,<25.0",
+    "httpx>=0.27,<1.0",
+    "tenacity>=8.2,<9.0",
+    "pyyaml>=6.0,<7.0",
+    "python-json-logger>=2.0,<3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2,<9.0",
+    "pytest-asyncio>=0.23,<1.0",
+    "pytest-cov>=5.0,<6.0",
+    "fakeredis>=2.23,<3.0",
+    "ruff>=0.6,<1.0",
+    "mypy>=1.11,<2.0",
+    "types-PyYAML>=6.0,<7.0",
+]
+
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = [
+    "integration: tests that require a live Postgres and Redis (set RUN_INTEGRATION=1)",
+]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "C4", "SIM"]
+ignore = ["B008"]  # FastAPI uses function calls in argument defaults (Depends)
+
+[tool.mypy]
+python_version = "3.11"
+plugins = ["pydantic.mypy"]
+ignore_missing_imports = true
+warn_unused_ignores = false
+disallow_untyped_defs = false

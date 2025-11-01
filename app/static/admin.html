@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Support · Admin</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --text:#e6e8ec; --muted:#9aa3b2; --line:#232833; --accent:#2563eb; --warn:#f59e0b; --ok:#22c55e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 22px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; }
+  header h1 { font-size:16px; margin:0; flex:1; }
+  input { background:var(--panel); border:1px solid var(--line); color:var(--text); padding:8px 10px; border-radius:8px; }
+  button { background:var(--accent); color:#fff; border:0; padding:8px 14px; border-radius:8px; cursor:pointer; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--text); }
+  main { display:grid; grid-template-columns: 1fr 1fr; gap:18px; padding:22px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .card h2 { margin:0 0 12px; font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+  .stats { display:flex; gap:24px; }
+  .stat .n { font-size:26px; font-weight:700; }
+  .stat .l { color:var(--muted); font-size:12px; }
+  table { width:100%; border-collapse:collapse; }
+  td, th { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; }
+  .pill { font-size:11px; padding:2px 8px; border-radius:999px; }
+  .pill.open { background:var(--warn); color:#1a1205; }
+  .pill.handoff { background:var(--warn); color:#1a1205; }
+  .pill.closed, .pill.resolved { background:#334155; }
+  .pill.ok { background:var(--ok); color:#05210f; }
+  .full { grid-column: 1 / -1; }
+  .msg { padding:8px 10px; border-radius:8px; margin-bottom:8px; }
+  .msg.user { background:#1e2530; }
+  .msg.assistant { background:#202735; }
+  .msg .who { color:var(--muted); font-size:11px; }
+  a { color:#7aa2ff; cursor:pointer; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Support · Admin</h1>
+  <input id="token" type="password" placeholder="X-Admin-Token" size="28" />
+  <button id="load">Connect</button>
+</header>
+
+<main id="app" class="hidden">
+  <div class="card full">
+    <h2>Overview</h2>
+    <div class="stats" id="stats"></div>
+  </div>
+
+  <div class="card">
+    <h2>Open handoffs</h2>
+    <table id="handoffs"><tbody></tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>Recent conversations</h2>
+    <table id="convos"><tbody></tbody></table>
+  </div>
+
+  <div class="card full" id="detailCard" style="display:none">
+    <h2>Conversation <span id="detailId"></span></h2>
+    <div id="detail"></div>
+  </div>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  let TOKEN = "";
+  const headers = () => ({ "X-Admin-Token": TOKEN });
+
+  async function api(path, opts = {}) {
+    const r = await fetch(path, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } });
+    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+    return r.json();
+  }
+
+  function pill(status) { return `<span class="pill ${status}">${status}</span>`; }
+
+  async function refresh() {
+    const s = await api("/admin/stats");
+    $("stats").innerHTML = [
+      ["conversations", s.conversations], ["messages", s.messages],
+      ["open handoffs", s.open_handoffs], ["handoff rate", (s.handoff_rate*100).toFixed(1)+"%"],
+    ].map(([l,n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${l}</div></div>`).join("");
+
+    const h = await api("/admin/handoffs?status=open");
+    $("handoffs").querySelector("tbody").innerHTML = h.length ? h.map(t => `
+      <tr><td>${(t.confidence).toFixed(2)}</td><td>${t.reason}</td>
+      <td><button class="ghost" data-resolve="${t.id}">Resolve</button></td></tr>`).join("")
+      : `<tr><td colspan="3" style="color:var(--muted)">No open handoffs 🎉</td></tr>`;
+
+    const c = await api("/admin/conversations?limit=25");
+    $("convos").querySelector("tbody").innerHTML = c.map(x => `
+      <tr><td><a data-convo="${x.id}">${x.external_user_id}</a></td>
+      <td>${x.channel}</td><td>${pill(x.status)}</td><td>${x.message_count}</td></tr>`).join("");
+  }
+
+  async function showConversation(id) {
+    const d = await api(`/admin/conversations/${id}`);
+    $("detailCard").style.display = "block";
+    $("detailId").textContent = `· ${d.external_user_id} · ${d.status}`;
+    $("detail").innerHTML = d.messages.map(m => `
+      <div class="msg ${m.role}"><div class="who">${m.role}${m.meta && m.meta.confidence != null ? " · conf " + Number(m.meta.confidence).toFixed(2) : ""}</div>${m.content.replace(/</g,"&lt;")}</div>`).join("");
+    $("detailCard").scrollIntoView({ behavior: "smooth" });
+  }
+
+  document.addEventListener("click", async (e) => {
+    const r = e.target.getAttribute("data-resolve");
+    const c = e.target.getAttribute("data-convo");
+    try {
+      if (r) { await api(`/admin/handoffs/${r}/resolve`, { method: "POST" }); refresh(); }
+      if (c) showConversation(c);
+    } catch (err) { alert(err.message); }
+  });
+
+  $("load").addEventListener("click", async () => {
+    TOKEN = $("token").value.trim();
+    try { await refresh(); $("app").classList.remove("hidden"); }
+    catch (err) { alert("Could not connect: " + err.message); }
+  });
+</script>
+</body>
+</html>
