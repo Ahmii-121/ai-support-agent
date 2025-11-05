@@ -11,6 +11,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 LLMProviderName = Literal["anthropic", "openai", "fake"]
 EmbeddingProviderName = Literal["local", "openai", "voyage", "fake"]
 
+# Shipped defaults for secrets. A production boot that still uses either of
+# these is refused (see ``Settings.insecure_defaults``).
+DEFAULT_ADMIN_TOKEN = "change-me-in-production"
+DEFAULT_AUTH_SECRET = "dev-insecure-secret-change-me"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -34,6 +39,10 @@ class Settings(BaseSettings):
     llm_max_tokens: int = 1024
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
+    # Price per 1M tokens, used only to turn token counts into a cost metric.
+    # Defaults are 0 so cost reporting is opt-in and never silently stale.
+    llm_price_input_per_mtok: float = 0.0
+    llm_price_output_per_mtok: float = 0.0
 
     # Embeddings
     embedding_provider: EmbeddingProviderName = "local"
@@ -52,7 +61,15 @@ class Settings(BaseSettings):
     rate_limit_window_seconds: int = 60
 
     # Admin
-    admin_token: str = "change-me-in-production"
+    admin_token: str = DEFAULT_ADMIN_TOKEN
+
+    # Auth (web-chat session tokens)
+    auth_enabled: bool = True
+    auth_secret: str = DEFAULT_AUTH_SECRET
+    session_ttl_seconds: int = 86400  # 24h
+
+    # Observability
+    metrics_enabled: bool = True
 
     # Operational
     seed_on_start: bool = False
@@ -69,6 +86,16 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() in {"production", "prod"}
+
+    @property
+    def insecure_defaults(self) -> list[str]:
+        """Names of secrets still left at their shipped defaults."""
+        offenders: list[str] = []
+        if self.admin_token == DEFAULT_ADMIN_TOKEN:
+            offenders.append("ADMIN_TOKEN")
+        if self.auth_enabled and self.auth_secret == DEFAULT_AUTH_SECRET:
+            offenders.append("AUTH_SECRET")
+        return offenders
 
 
 @lru_cache
