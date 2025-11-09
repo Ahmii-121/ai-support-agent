@@ -8,10 +8,24 @@ from pydantic import BaseModel, Field
 
 
 class ChatRequest(BaseModel):
-    user_id: str = Field(..., description="Stable client identifier.", examples=["user-42"])
+    user_id: str | None = Field(
+        default=None,
+        description=(
+            "Ignored when auth is enabled — identity comes from the session token. "
+            "Used only as the identity when AUTH_ENABLED=false."
+        ),
+        examples=["user-42"],
+    )
     message: str = Field(
         ..., description="The customer's message.", examples=["Where is order 1001?"]
     )
+
+
+class SessionResponse(BaseModel):
+    token: str = Field(description="Bearer session token for /chat and /chat/ws.")
+    token_type: str = "bearer"
+    expires_in: int = Field(description="Token lifetime in seconds.")
+    user_id: str = Field(description="The session subject this token is bound to.")
 
 
 class SourceRef(BaseModel):
