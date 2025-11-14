@@ -21,7 +21,9 @@ from langgraph.graph import END, START, StateGraph
 from app.agent.prompts import SYSTEM_PROMPT
 from app.agent.state import AgentState
 from app.agent.tools import TOOLS, dispatch
+from app.config import get_settings
 from app.llm import get_chat_model
+from app.metrics import record_llm_usage
 
 # Confidence used for answers produced without consulting any tool
 # (greetings, clarifying chit-chat) so they are not needlessly handed off.
@@ -36,6 +38,7 @@ async def agent_node(state: AgentState, config: dict) -> dict:
     model = config.get("configurable", {}).get("model") or _bound_model()
     messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
     response = await model.ainvoke(messages)
+    record_llm_usage(response, get_settings())
     return {"messages": [response], "steps": state["steps"] + 1}
 
 

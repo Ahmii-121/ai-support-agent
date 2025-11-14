@@ -19,6 +19,7 @@ from app.agent import run_agent
 from app.channels.base import InboundMessage, OutboundMessage
 from app.config import get_settings
 from app.logging import get_logger
+from app.metrics import record_turn
 from app.services import conversation as convo_service
 from app.services import handoff as handoff_service
 
@@ -77,6 +78,13 @@ async def handle_inbound(session: AsyncSession, inbound: InboundMessage) -> Outb
             channel=inbound.channel,
             confidence=result.confidence,
         )
+
+    record_turn(
+        channel=inbound.channel,
+        confidence=result.confidence,
+        handoff=result.handoff,
+        used_tools=result.used_tools,
+    )
 
     log.info(
         "message_handled",
