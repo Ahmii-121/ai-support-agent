@@ -8,12 +8,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import HTTPException
 
-from app.api.deps import enforce_rate_limit
+from app.api.deps import enforce_rate_limit, get_identity
 from app.api.schemas import ChatRequest, ChatResponse
+from app.auth import InvalidToken, verify_session
 from app.channels import get_channel
+from app.config import get_settings
 from app.db.session import session_scope
 from app.logging import get_logger
 from app.ratelimit import check_rate_limit
@@ -23,8 +25,16 @@ log = get_logger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
-async def _process(request: Request, channel_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+async def _process(
+    request: Request,
+    channel_name: str,
+    payload: dict[str, Any],
+    identity: str | None,
+) -> dict[str, Any]:
     channel = get_channel(channel_name)
+    # When authenticated, the token subject is the identity — never the body.
+    if identity is not None:
+        payload = {**payload, "user_id": identity}
     try:
         inbound = channel.parse_inbound(payload)
     except ValueError as exc:
@@ -46,18 +56,26 @@ def _apply_rate_headers(request: Request, response: Response) -> None:
 
 
 @router.post("", response_model=ChatResponse, summary="Send a web-chat message")
-async def chat_web(body: ChatRequest, request: Request, response: Response) -> dict[str, Any]:
-    result = await _process(request, "web", body.model_dump())
+async def chat_web(
+    body: ChatRequest,
+    request: Request,
+    response: Response,
+    identity: str | None = Depends(get_identity),
+) -> dict[str, Any]:
+    result = await _process(request, "web", body.model_dump(), identity)
     _apply_rate_headers(request, response)
     return result
 
 
 @router.post("/{channel}", response_model=ChatResponse, summary="Send a message on a channel")
 async def chat_channel(
-    channel: str, request: Request, response: Response
+    channel: str,
+    request: Request,
+    response: Response,
+    identity: str | None = Depends(get_identity),
 ) -> dict[str, Any]:
     payload = await request.json()
-    result = await _process(request, channel, payload)
+    result = await _process(request, channel, payload, identity)
     _apply_rate_headers(request, response)
     return result
 
@@ -66,9 +84,25 @@ async def chat_channel(
 async def chat_ws(websocket: WebSocket) -> None:
     await websocket.accept()
     channel = get_channel("web")
+    settings = get_settings()
+
+    # Authenticate the socket up front from ?token=… (browsers can't set
+    # headers on a WebSocket). The subject is pinned for the whole connection.
+    subject: str | None = None
+    if settings.auth_enabled:
+        token = websocket.query_params.get("token", "")
+        try:
+            subject = verify_session(settings, token.strip())
+        except InvalidToken as exc:
+            await websocket.send_json({"error": "unauthorized", "detail": str(exc)})
+            await websocket.close(code=4401)
+            return
+
     try:
         while True:
             payload = await websocket.receive_json()
+            if subject is not None:
+                payload = {**payload, "user_id": subject}
             try:
                 inbound = channel.parse_inbound(payload)
             except ValueError as exc:

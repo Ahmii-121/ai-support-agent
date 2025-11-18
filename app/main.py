@@ -2,23 +2,25 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import structlog
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
-from app.api import admin, chat, health
+from app.api import admin, auth, chat, health
 from app.cache import close_redis
 from app.config import get_settings
 from app.db.session import dispose_engine
 from app.logging import configure_logging, get_logger
+from app.metrics import record_request, render_latest
 
 log = get_logger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -28,11 +30,20 @@ STATIC_DIR = Path(__file__).parent / "static"
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     configure_logging()
     settings = get_settings()
+
+    # Fail fast: never serve production traffic with shipped default secrets.
+    if settings.is_production and settings.insecure_defaults:
+        raise RuntimeError(
+            "Refusing to start in production with default secrets: "
+            f"{', '.join(settings.insecure_defaults)}. Set them to real values."
+        )
+
     log.info(
         "startup",
         env=settings.app_env,
         llm_provider=settings.llm_provider,
         embedding_provider=settings.embedding_provider,
+        auth_enabled=settings.auth_enabled,
     )
     yield
     await dispose_engine()
@@ -67,11 +78,26 @@ def create_app() -> FastAPI:
         request_id = request.headers.get("X-Request-ID", uuid.uuid4().hex[:12])
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(request_id=request_id, path=request.url.path)
+        start = time.perf_counter()
         response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
+
+        if settings.metrics_enabled:
+            # Label by the route template, not the raw path, to keep cardinality
+            # bounded (e.g. /admin/conversations/{conversation_id}).
+            route = request.scope.get("route")
+            template = getattr(route, "path", None) or "unmatched"
+            record_request(request.method, template, response.status_code,
+                           time.perf_counter() - start)
         return response
 
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics() -> Response:
+        payload, content_type = render_latest()
+        return Response(content=payload, media_type=content_type)
+
     app.include_router(health.router)
+    app.include_router(auth.router)
     app.include_router(chat.router)
     app.include_router(admin.router)
 

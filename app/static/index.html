@@ -43,9 +43,6 @@
   const input = document.getElementById("input");
   const send = document.getElementById("send");
 
-  let userId = localStorage.getItem("supportUserId");
-  if (!userId) { userId = "web-" + Math.random().toString(36).slice(2, 10); localStorage.setItem("supportUserId", userId); }
-
   function add(role, text, extra) {
     const el = document.createElement("div");
     el.className = "msg " + role;
@@ -72,23 +69,51 @@
     return frag;
   }
 
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/chat/ws`);
-  ws.onopen = () => add("bot", "Hi! I'm Ava. How can I help you today?");
-  ws.onclose = () => add("bot", "Connection closed. Refresh to reconnect.");
-  ws.onmessage = (ev) => {
-    const d = JSON.parse(ev.data);
-    send.disabled = false;
-    if (d.error) { add("bot", "⚠️ " + (d.error === "rate_limited" ? `Too many messages — retry in ${d.retry_after}s.` : d.error)); return; }
-    add("bot", d.reply, botExtras(d));
-  };
+  let ws = null;
+
+  // Mint a signed session token (anonymous), then open an authenticated socket.
+  // The server derives identity from the token, so the client cannot spoof a
+  // user id. A cached token is reused until the server rejects it.
+  async function getToken() {
+    let token = localStorage.getItem("supportToken");
+    if (token) return token;
+    const resp = await fetch("/auth/session", { method: "POST" });
+    if (!resp.ok) throw new Error("could not start a session (" + resp.status + ")");
+    const data = await resp.json();
+    localStorage.setItem("supportToken", data.token);
+    return data.token;
+  }
+
+  async function connect() {
+    let token;
+    try { token = await getToken(); }
+    catch (e) { add("bot", "⚠️ " + e.message); return; }
+
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/chat/ws?token=${encodeURIComponent(token)}`);
+    ws.onopen = () => add("bot", "Hi! I'm Ava. How can I help you today?");
+    ws.onclose = (ev) => {
+      // 4401 = token rejected: drop it and reconnect with a fresh one.
+      if (ev.code === 4401) { localStorage.removeItem("supportToken"); connect(); return; }
+      add("bot", "Connection closed. Refresh to reconnect.");
+    };
+    ws.onmessage = (ev) => {
+      const d = JSON.parse(ev.data);
+      send.disabled = false;
+      if (d.error === "unauthorized") { localStorage.removeItem("supportToken"); return; }
+      if (d.error) { add("bot", "⚠️ " + (d.error === "rate_limited" ? `Too many messages — retry in ${d.retry_after}s.` : d.error)); return; }
+      add("bot", d.reply, botExtras(d));
+    };
+  }
+
+  connect();
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const text = input.value.trim();
-    if (!text || ws.readyState !== WebSocket.OPEN) return;
+    if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
     add("user", text);
-    ws.send(JSON.stringify({ user_id: userId, message: text }));
+    ws.send(JSON.stringify({ message: text }));
     input.value = "";
     send.disabled = true;
   });
