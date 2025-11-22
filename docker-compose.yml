@@ -25,13 +25,32 @@ services:
       timeout: 3s
       retries: 10
 
+  # One-shot release task: migrate the schema and seed data + the doc index,
+  # then exit 0. The API waits for it to finish, so migrations run exactly once
+  # no matter how many API replicas start.
+  migrate:
+    build: .
+    entrypoint: ["./scripts/migrate.sh"]
+    command: []
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://support:support@db:5432/support
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - fastembed_cache:/home/appuser/.cache
+    restart: "no"
+
   api:
     build: .
     env_file:
       - .env
     environment:
       # Override compose-internal hostnames regardless of what .env says.
-      # Migrations and demo seeding run in the entrypoint, not here.
+      # Schema migrations + seeding are the `migrate` service's job, not the API's.
       DATABASE_URL: postgresql+asyncpg://support:support@db:5432/support
       REDIS_URL: redis://redis:6379/0
     ports:
@@ -41,6 +60,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - fastembed_cache:/home/appuser/.cache
     healthcheck:
