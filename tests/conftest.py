@@ -8,6 +8,7 @@ providers, and an in-memory fake Redis. Integration tests (``@pytest.mark
 
 from __future__ import annotations
 
+import contextlib
 import os
 
 import fakeredis.aioredis
@@ -48,6 +49,28 @@ def fake_redis(monkeypatch: pytest.MonkeyPatch) -> fakeredis.aioredis.FakeRedis:
     client = fakeredis.aioredis.FakeRedis(decode_responses=True)
     monkeypatch.setattr("app.cache.get_redis", lambda: client)
     return client
+
+
+@pytest.fixture(autouse=True)
+async def _isolate_rate_limits() -> None:
+    """Flush rate-limit state before each integration test so the sliding
+    window (and the auth mint limit) can't leak across tests. No-op offline.
+
+    Uses a throwaway client created and closed inside this fixture so the app's
+    own (lazily created) client is never bound to the fixture's event loop.
+    """
+    if os.getenv("RUN_INTEGRATION") == "1":
+        import redis.asyncio as redis
+
+        from app.config import get_settings
+
+        with contextlib.suppress(Exception):
+            client = redis.from_url(get_settings().redis_url, decode_responses=True)
+            try:
+                await client.flushdb()
+            finally:
+                await client.aclose()
+    yield
 
 
 def requires_integration() -> bool:

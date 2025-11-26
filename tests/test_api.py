@@ -1,8 +1,8 @@
 """API tests.
 
-``test_health_shape`` needs no services. The integration tests exercise the
-full HTTP stack against a live, migrated + seeded Postgres and Redis and run
-only when RUN_INTEGRATION=1.
+``test_health_shape``, ``test_metrics_endpoint`` and the auth-rejection test
+need no services. The integration tests exercise the full HTTP stack against a
+live, migrated + seeded Postgres and Redis and run only when RUN_INTEGRATION=1.
 """
 
 from __future__ import annotations
@@ -10,6 +10,13 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from tests.conftest import integration
+
+
+def _auth_headers(client: TestClient) -> dict[str, str]:
+    """Mint a session token and return it as a bearer auth header."""
+    resp = client.post("/auth/session")
+    assert resp.status_code == 200, resp.text
+    return {"Authorization": f"Bearer {resp.json()['token']}"}
 
 
 def test_health_shape():
@@ -23,13 +30,33 @@ def test_health_shape():
     assert body["status"] in {"ok", "degraded"}
 
 
+def test_metrics_endpoint():
+    from app.main import app
+
+    with TestClient(app) as client:
+        resp = client.get("/metrics")
+    assert resp.status_code == 200
+    assert "http_requests_total" in resp.text
+
+
+def test_chat_requires_auth():
+    """With auth enabled (default), /chat rejects a missing bearer token
+    before touching any datastore."""
+    from app.main import app
+
+    with TestClient(app) as client:
+        resp = client.post("/chat", json={"message": "hello"})
+    assert resp.status_code == 401
+
+
 @integration
 def test_chat_order_lookup_end_to_end():
     from app.main import app
 
     with TestClient(app) as client:
+        headers = _auth_headers(client)
         resp = client.post(
-            "/chat", json={"user_id": "it-order", "message": "status of order 1001?"}
+            "/chat", json={"message": "status of order 1001?"}, headers=headers
         )
     assert resp.status_code == 200
     body = resp.json()
@@ -44,7 +71,8 @@ def test_chat_validation_error():
     from app.main import app
 
     with TestClient(app) as client:
-        resp = client.post("/chat", json={"user_id": "", "message": "hi"})
+        headers = _auth_headers(client)
+        resp = client.post("/chat", json={"message": ""}, headers=headers)
     assert resp.status_code == 422
 
 
@@ -63,10 +91,13 @@ def test_admin_requires_token():
 def test_rate_limit_returns_429():
     from app.main import app
 
-    # conftest sets the limit to 3/60s.
+    # conftest sets the per-identity limit to 3/60s; one token = one identity.
     with TestClient(app) as client:
+        headers = _auth_headers(client)
         codes = [
-            client.post("/chat", json={"user_id": "it-rl", "message": "hello"}).status_code
+            client.post(
+                "/chat", json={"message": "hello"}, headers=headers
+            ).status_code
             for _ in range(5)
         ]
     assert 429 in codes
