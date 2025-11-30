@@ -3,9 +3,9 @@
 A production-grade, multi-channel AI customer support agent. It answers customer
 questions by **calling tools** to look up orders and accounts in PostgreSQL,
 **retrieving** answers from help docs with RAG over pgvector, and **handing off
-to a human** when it isn't confident. It ships with conversation memory, rate
-limiting, an admin dashboard, a live web-chat UI, an accuracy evaluation
-harness, and a one-command Docker setup.
+to a human** when it isn't confident. It ships with conversation memory, signed
+session auth, rate limiting, Prometheus metrics, an admin dashboard, a live
+web-chat UI, an accuracy evaluation harness, and a one-command Docker setup.
 
 > Built with **FastAPI · LangGraph · pgvector · Redis · Docker**, and a
 > **provider-agnostic** LLM/embedding layer (Claude, OpenAI, or a fully offline
@@ -37,8 +37,9 @@ wrapper:
 - **RAG with citations** — answers grounded in help-center docs, with sources.
 - **Confidence-based human handoff** — the agent escalates instead of guessing.
 - **Durable conversation memory** — every turn persisted; resumable per user.
-- **Operational hardening** — rate limiting, health checks, structured logs,
-  migrations, an admin dashboard, and CI.
+- **Operational hardening** — signed session auth, rate limiting, health
+  checks, structured logs, Prometheus metrics (incl. LLM token/cost),
+  migrations run as a separate release task, an admin dashboard, and CI.
 - **An evaluation set** — a scored question bank that gates CI on accuracy.
 - **Provider independence** — the agent is written once and runs against Claude,
   OpenAI, or a local/offline stack.
@@ -60,17 +61,24 @@ Then open:
 | http://localhost:8000/admin       | Admin dashboard (token: `ADMIN_TOKEN`, default `change-me-in-production`) |
 | http://localhost:8000/docs        | OpenAPI / Swagger UI |
 | http://localhost:8000/health      | Health check (DB + Redis) |
+| http://localhost:8000/metrics     | Prometheus metrics |
 
-The API container waits for Postgres, runs migrations, seeds demo orders and
-accounts, and ingests the help docs automatically on startup.
+A one-shot `migrate` service runs migrations, seeds demo orders and accounts,
+and ingests the help docs; the API waits for it to finish, then starts. Keeping
+migrations out of the API's own startup means scaling the API to N replicas
+can't trigger N concurrent migrations.
 
 ### Try it
 
-Ask the web chat (or `curl`) things like:
+Chat requires a signed session token (the web widget fetches one
+automatically). With `curl`, mint one first, then call `/chat`:
 
 ```bash
+TOKEN=$(curl -s -XPOST localhost:8000/auth/session | jq -r .token)
+
 curl -s localhost:8000/chat -H 'content-type: application/json' \
-  -d '{"user_id":"demo","message":"What is the status of order 1001?"}' | jq
+  -H "authorization: Bearer $TOKEN" \
+  -d '{"message":"What is the status of order 1001?"}' | jq
 ```
 
 ```jsonc
@@ -134,6 +142,14 @@ All configuration is environment-driven (`.env`); see
 | `HANDOFF_CONFIDENCE_THRESHOLD` | `0.45` | escalate below this confidence |
 | `RATE_LIMIT_REQUESTS` / `_WINDOW_SECONDS` | `30` / `60` | per client identity |
 | `ADMIN_TOKEN` | `change-me-in-production` | required by `/admin/*` |
+| `AUTH_ENABLED` | `true` | require a signed session token on `/chat*` |
+| `AUTH_SECRET` | `dev-insecure-secret-change-me` | HS256 signing key for session tokens |
+| `SESSION_TTL_SECONDS` | `86400` | session-token lifetime |
+| `METRICS_ENABLED` | `true` | expose Prometheus metrics at `/metrics` |
+| `LLM_PRICE_INPUT_PER_MTOK` / `_OUTPUT_PER_MTOK` | `0` / `0` | prices ($/1M tokens) for the cost metric |
+
+> In `APP_ENV=production` the app **refuses to start** while `ADMIN_TOKEN` or
+> `AUTH_SECRET` are left at their shipped defaults.
 
 ### Running against a real LLM
 
@@ -211,23 +227,47 @@ agent is written once and runs against any provider. The bundled `fake` LLM and
 `local`/`fake` embedders need no network, which is what keeps the test suite and
 the offline demo fast and free.
 
+### Auth & tenant isolation
+
+Chat identity comes from a signed, short-lived session token (JWT/HS256), not
+from a client-supplied id. `POST /auth/session` mints an anonymous token bound
+to a server-generated subject; every `/chat` request must present it, and the
+pipeline keys the conversation on the **token subject** — so a client can only
+ever read or continue its own conversation. Dropping in real user auth later
+means minting the token after your login instead of anonymously; nothing
+downstream changes. Admin uses a separate token compared in constant time.
+
+### Observability
+
+`GET /metrics` exposes a Prometheus exposition: HTTP request counts and latency
+(labelled by route template, not raw path, to keep cardinality bounded), agent
+turns, tool calls, handoffs, a confidence histogram, and — for real LLM
+providers that report usage — token counts and an estimated dollar cost
+(`llm_cost_usd_total`, derived from the configured per-token prices). Each LLM
+call is also logged with its token usage.
+
 ---
 
 ## API
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/chat` | Send a web-chat message |
+| `POST` | `/auth/session` | Mint a signed session token |
+| `POST` | `/chat` | Send a web-chat message (needs `Authorization: Bearer`) |
 | `POST` | `/chat/{channel}` | Send a message on a named channel |
-| `WS`   | `/chat/ws` | Live web chat |
+| `WS`   | `/chat/ws` | Live web chat (`?token=<session token>`) |
 | `GET`  | `/health` | Readiness (DB + Redis) |
+| `GET`  | `/metrics` | Prometheus exposition |
 | `GET`  | `/admin/stats` | Totals + handoff rate |
 | `GET`  | `/admin/conversations` | Recent conversations |
 | `GET`  | `/admin/conversations/{id}` | Full transcript |
 | `GET`  | `/admin/handoffs` | Handoff queue |
 | `POST` | `/admin/handoffs/{id}/resolve` | Resolve a ticket |
 
-`/admin/*` requires the `X-Admin-Token` header. Interactive docs at `/docs`.
+`/chat*` requires a bearer session token (identity is taken from the token, so
+a client can't impersonate another user by changing a `user_id`). `/admin/*`
+requires the `X-Admin-Token` header (compared in constant time). Interactive
+docs at `/docs`.
 
 ---
 
@@ -294,6 +334,28 @@ tests/          unit + integration
 ```
 
 ---
+
+## Production readiness
+
+This repo is built to production-grade *patterns* and is honest about the line
+between that and a service you'd put in front of paying customers.
+
+**In place:** signed session auth with tenant isolation; a production boot that
+refuses shipped default secrets; schema migrations as a separate release task
+(no migrate-on-every-replica race); Prometheus metrics with LLM token/cost
+accounting; rate limiting; health checks; structured logs; an accuracy eval
+that gates CI; a non-root container.
+
+**Still needed for a real customer-facing deployment** (good next issues):
+
+- Real user authentication behind `/auth/session` (OIDC / magic link) rather
+  than anonymous sessions; admin RBAC instead of a shared token.
+- Distributed tracing (OpenTelemetry) and alerting on the metrics above.
+- LLM resilience: response streaming, provider fallback, long-history
+  compaction; prompt-injection and output moderation guardrails.
+- `pgvector` tuning for scale (HNSW, index/`lists` tuning, `ANALYZE`).
+- Secrets management, PII redaction/retention, dependency & image scanning,
+  and load testing.
 
 ## License
 
